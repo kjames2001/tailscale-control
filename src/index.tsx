@@ -30,7 +30,7 @@ const LOCAL_STORAGE_KEY_TAILSCALE_LOGIN_SERVER = 'tailscaleLoginServer';
 const LOCAL_STORAGE_KEY_TAILSCALE_UP_CUSTOM_FLAGS = 'tailscaleUpCustomFlags';
 const LOCAL_STORAGE_KEY_TAILSCALE_EXIT_NODE_LIST_DISABLED = 'tailscaleExitNodeListDisabled';
 const TAILSCALE_LOGIN_SERVER = "";
-const DEFAULT_TAILSCALE_UP_CUSTOM_FLAGS = "--operator=deck";
+const DEFAULT_TAILSCALE_UP_CUSTOM_FLAGS = "";
 
 const Content: VFC<{ serverAPI: ServerAPI }> = ({ serverAPI }) => {
 
@@ -181,8 +181,8 @@ const Content: VFC<{ serverAPI: ServerAPI }> = ({ serverAPI }) => {
     // console.log("Trying to set custom flags to: ");
     // console.log(flags)
     // console.log(typeof(flags))
-    // Ensure using regex --operator=\S+ that flags contains an operator that is not empty
-    togglerAndSetter(setTailscaleUpCustomFlags, LOCAL_STORAGE_KEY_TAILSCALE_UP_CUSTOM_FLAGS, flags.match(/--operator=\S+/) ? flags : DEFAULT_TAILSCALE_UP_CUSTOM_FLAGS+" "+flags.trim());
+    // Flags are applied with `tailscale set`; the operator is no longer forced to 'deck'.
+    togglerAndSetter(setTailscaleUpCustomFlags, LOCAL_STORAGE_KEY_TAILSCALE_UP_CUSTOM_FLAGS, flags.trim());
     // var custom_flags_getter = localStorage.getItem(LOCAL_STORAGE_KEY_TAILSCALE_UP_CUSTOM_FLAGS);
     // var custom_flags_var = custom_flags_getter? JSON.parse(custom_flags_getter).value : "NOT SET"
     // console.log("Custom Flags set to: "+ custom_flags_var);
@@ -243,7 +243,7 @@ const Content: VFC<{ serverAPI: ServerAPI }> = ({ serverAPI }) => {
           // var ls = ts_login_server_getter? JSON.parse(ts_login_server_getter).value : "UNSET LS";
           // var cf = ts_custom_flags_getter? JSON.parse(ts_custom_flags_getter).value : "UNSET CF";
           if (tailscale_state) {
-            callPluginMethod('down');
+            // Apply the new settings in place; no down/up cycle needed with `tailscale set`.
             tailscaleUp("Restarting with login server: "+ tailscaleLoginServer + " and custom flags: "+ tailscaleUpCustomFlags);
           }
         }}>
@@ -255,8 +255,8 @@ const Content: VFC<{ serverAPI: ServerAPI }> = ({ serverAPI }) => {
               value={login_server} 
               onChange={(Event) => set_login_server(Event.target.value)} />
             <TextField
-              label="Tailscale Up Custom Flags"
-              description="Remember checking your --operator, which defaults to 'deck' for SteamOS (this needs to be set). Leaving the flag blank or omitting will reset to default i.e.: --operator=deck."
+              label="Tailscale Custom Flags"
+              description="Extra flags applied with 'tailscale set' (e.g. --accept-routes). Other preferences are kept. If Connect fails, allow your user once from a terminal: sudo tailscale set --operator=$USER"
               value={custom_flags} 
               onChange={(Event) => set_custom_flags(Event.target.value)} />
           </ConfirmModal>
@@ -277,12 +277,27 @@ const Content: VFC<{ serverAPI: ServerAPI }> = ({ serverAPI }) => {
     allow_lan_access_getter? JSON.parse(allow_lan_access_getter).value : true;
     exit_node_list_getter? JSON.parse(exit_node_list_getter).value : [{ data: 0, label: "Unset" }];
     exit_node_list_disabled_getter? JSON.parse(exit_node_list_disabled_getter).value : true;
-    const interval = setInterval(() => {
-      getTailscaleState();
-      var tailscaleState = localStorage.getItem(LOCAL_STORAGE_KEY_TAILSCALE_TOGGLE);
-      var is_ts_up = tailscaleState? JSON.parse(tailscaleState).value : false;
-      is_ts_up ? (setTailscaleExitNodeIPListDisabled(false), getDeviceStatus()) : (setDeviceStatus(<div>Offline</div>), setTailscaleExitNodeIPListDisabled(true));
-    }, 1000);
+    // Poll every 5 s and skip a tick while the previous poll is still running,
+    // so slow `tailscale status` calls cannot pile up (from upstream PR #23 by TuxLux40).
+    let isPolling = false;
+    const interval = setInterval(async () => {
+      if (isPolling) return;
+      isPolling = true;
+      try {
+        await getTailscaleState();
+        var tailscaleState = localStorage.getItem(LOCAL_STORAGE_KEY_TAILSCALE_TOGGLE);
+        var is_ts_up = tailscaleState? JSON.parse(tailscaleState).value : false;
+        if (is_ts_up) {
+          setTailscaleExitNodeIPListDisabled(false);
+          await getDeviceStatus();
+        } else {
+          setDeviceStatus(<div>Offline</div>);
+          setTailscaleExitNodeIPListDisabled(true);
+        }
+      } finally {
+        isPolling = false;
+      }
+    }, 5000);
     return () => {clearInterval(interval); console.log('unmounted');}
   }, [serverAPI]);
   
